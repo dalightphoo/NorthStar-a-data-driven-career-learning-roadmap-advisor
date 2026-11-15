@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Callable
 
 import httpx
 
@@ -27,6 +28,12 @@ class Api:
         self.token: str | None = None
         self.refresh_token: str | None = None
         self.user: dict | None = None
+        self.on_request: Callable[[str, bool], None] | None = None
+        self._client = httpx.Client(
+            base_url=API_BASE_URL,
+            timeout=httpx.Timeout(60, connect=10),
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+        )
         self._load()
 
     def _load(self):
@@ -68,12 +75,20 @@ class Api:
             return {}
         return {"Authorization": f"Bearer {self.token}"}
 
-    def _send(self, method: str, path: str, **kwargs) -> httpx.Response:
+    def _send(self, method: str, path: str, *, show_progress: bool = True, **kwargs) -> httpx.Response:
+        if show_progress and self.on_request:
+            self.on_request(path, True)
         try:
-            with httpx.Client(base_url=API_BASE_URL, timeout=60) as client:
-                return client.request(method, path, headers=self._headers(), **kwargs)
+            return self._client.request(method, path, headers=self._headers(), **kwargs)
         except httpx.ConnectError as exc:
-            raise ApiError("Cannot reach the NorthStar server. Start the backend first.") from exc
+            raise ApiError("Cannot reach the NorthStar server. Check your connection and try again.") from exc
+        except httpx.TimeoutException as exc:
+            raise ApiError("NorthStar is taking longer than expected to respond. Please try again.") from exc
+        except httpx.RequestError as exc:
+            raise ApiError("The request to NorthStar failed. Check your connection and try again.") from exc
+        finally:
+            if show_progress and self.on_request:
+                self.on_request(path, False)
 
     @staticmethod
     def _response_error(res: httpx.Response) -> ApiError:
@@ -90,17 +105,25 @@ class Api:
             detail = res.text[:300]
         return ApiError(detail, res.status_code)
 
-    def _refresh(self):
+    def _refresh(self, *, show_progress: bool = True):
         if not self.refresh_token:
             raise ApiError("Your saved login has expired. Please log in again.", 401)
+        if show_progress and self.on_request:
+            self.on_request("/auth/refresh", True)
         try:
-            with httpx.Client(base_url=API_BASE_URL, timeout=60) as client:
-                res = client.post(
-                    "/auth/refresh",
-                    json={"refresh_token": self.refresh_token},
-                )
+            res = self._client.post(
+                "/auth/refresh",
+                json={"refresh_token": self.refresh_token},
+            )
         except httpx.ConnectError as exc:
-            raise ApiError("Cannot reach the NorthStar server. Start the backend first.") from exc
+            raise ApiError("Cannot reach the NorthStar server. Check your connection and try again.") from exc
+        except httpx.TimeoutException as exc:
+            raise ApiError("NorthStar is taking longer than expected to respond. Please try again.") from exc
+        except httpx.RequestError as exc:
+            raise ApiError("The request to NorthStar failed. Check your connection and try again.") from exc
+        finally:
+            if show_progress and self.on_request:
+                self.on_request("/auth/refresh", False)
         if res.status_code >= 400:
             self.clear()
             raise self._response_error(res)
@@ -110,15 +133,15 @@ class Api:
         self.user = data["user"]
         self._save()
 
-    def request(self, method: str, path: str, **kwargs):
-        res = self._send(method, path, **kwargs)
+    def request(self, method: str, path: str, *, show_progress: bool = True, **kwargs):
+        res = self._send(method, path, show_progress=show_progress, **kwargs)
         if (
             res.status_code == 401
             and self.refresh_token
             and path not in {"/auth/login", "/auth/register", "/auth/refresh"}
         ):
-            self._refresh()
-            res = self._send(method, path, **kwargs)
+            self._refresh(show_progress=show_progress)
+            res = self._send(method, path, show_progress=show_progress, **kwargs)
         if res.status_code >= 400:
             raise self._response_error(res)
         if res.headers.get("content-type", "").startswith("application/json"):
@@ -128,17 +151,28 @@ class Api:
     def logout(self):
         error = None
         if self.refresh_token:
+            if self.on_request:
+                self.on_request("/auth/logout", True)
             try:
-                with httpx.Client(base_url=API_BASE_URL, timeout=10) as client:
-                    res = client.post(
-                        "/auth/logout",
-                        json={"refresh_token": self.refresh_token},
-                    )
+                res = self._client.post(
+                    "/auth/logout",
+                    json={"refresh_token": self.refresh_token},
+                    timeout=httpx.Timeout(10, connect=5),
+                )
                 if res.status_code >= 400:
                     error = self._response_error(res)
             except httpx.ConnectError as exc:
                 error = ApiError("Could not reach the server to revoke this login.")
                 error.__cause__ = exc
+            except httpx.TimeoutException as exc:
+                error = ApiError("The server took too long to revoke this login.")
+                error.__cause__ = exc
+            except httpx.RequestError as exc:
+                error = ApiError("The request to revoke this login failed.")
+                error.__cause__ = exc
+            finally:
+                if self.on_request:
+                    self.on_request("/auth/logout", False)
         self.clear()
         if error:
             raise error

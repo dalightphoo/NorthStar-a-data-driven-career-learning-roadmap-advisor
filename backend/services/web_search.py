@@ -115,7 +115,7 @@ def search_web(query: str, limit: int = 3) -> tuple[list[dict], str | None]:
             _SEARCH_URL,
             params={"q": normalized},
             headers={"User-Agent": "NorthStar career learning advisor"},
-            timeout=8,
+            timeout=httpx.Timeout(3, connect=2),
         )
         response.raise_for_status()
     except httpx.HTTPError as exc:

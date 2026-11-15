@@ -87,7 +87,7 @@ Register an account to begin. Education is required; career experience may be le
 
 NorthStar's backend is deployed on Render and uses PostgreSQL hosted by Neon. The `render.yaml` Blueprint describes the Render web service. Render is configured to deploy changes pushed to the `main` branch automatically. Keep `DATABASE_URL`, `SECRET_KEY`, and any admin credentials in Render's environment settings; never commit them to the repository. To provision the administrator account, configure both `NORTHSTAR_ADMIN_USERNAME` and `NORTHSTAR_ADMIN_PASSWORD` in Render. Demo accounts are disabled in production, and new accounts can register normally.
 
-The Android APK uses the deployed Render HTTPS API. Changing backend code does not require rebuilding the APK; changes to the client app do. For local development, set `NORTHSTAR_API_URL=http://127.0.0.1:8000` to use a local backend. Render's free service may sleep when idle, and its local filesystem is not persistent; profile-photo uploads may be lost after restarts or redeploys.
+The Android APK uses the deployed Render HTTPS API. Changing backend code does not require rebuilding the APK; changes to the client app do. For local development, set `NORTHSTAR_API_URL=http://127.0.0.1:8000` to use a local backend. Render's free service may sleep when idle, so the first request after inactivity can take longer while it wakes. NorthStar displays a loading message during startup and requests, reuses API connections, and avoids refetching dashboard data on every page change, but an always-on server is required to eliminate free-tier wake-up delays. Render's local filesystem is not persistent; profile-photo uploads may be lost after restarts or redeploys.
 
 ## Career data and analysis
 

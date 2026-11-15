@@ -36,6 +36,7 @@ class NorthStarApp:
         self.error = ""
         self.notice = ""
         self.fields: list[str] = []
+        self.careers_by_field: dict[str, list[str]] = {}
         self.roadmaps = {"current": None, "generated": None, "past": []}
         self.compare_data = None
         self.people = []
@@ -52,29 +53,108 @@ class NorthStarApp:
         self.about_text = ""
         self.last_seen_note = 0
         self.stop_poll = False
+        self._active_requests: list[tuple[str, str]] = []
+        self._request_lock = threading.Lock()
+        self._navigation_lock = threading.Lock()
+        self.loading_text = ft.Text(size=12)
+        self.loading_progress = ft.ProgressBar(value=None, height=3)
+        self.loading_banner = ft.Container(
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.ProgressRing(width=18, height=18, stroke_width=2),
+                            self.loading_text,
+                        ],
+                        spacing=10,
+                    ),
+                    self.loading_progress,
+                ],
+                spacing=6,
+            ),
+            visible=False,
+            padding=ft.padding.symmetric(horizontal=14, vertical=8),
+            bgcolor=self.c("surface"),
+        )
+        self.api.on_request = self._api_request_status
         self._setup_page()
         if self.api.token:
-            try:
-                try:
-                    self.api.request("GET", "/admin/me")
-                    if self.api.user is not None:
-                        self.api.user["is_admin"] = True
-                        self.api._save()
-                except ApiError as exc:
-                    if exc.status != 403:
-                        raise
-                    self.api.me()
-                if not self.api.refresh_token:
-                    self.api.establish_session()
-                self.open_app()
-            except ApiError as exc:
-                if exc.status == 401:
-                    self.api.clear()
-                self.show_auth()
-                if exc.status != 401:
-                    self.snack(exc.message, True)
+            self._apply_theme()
+            self._mount_view(self.startup_view())
+            self.page.update()
+            self.page.run_thread(self._resume_session)
         else:
             self.show_auth()
+
+    def _api_request_status(self, path: str, started: bool):
+        labels = (
+            ("/advisor/ask", "NorthStar AI is preparing an answer..."),
+            ("/advisor", "Loading AI conversations..."),
+            ("/roadmaps/generate", "Building your roadmap..."),
+            ("/roadmaps", "Loading your roadmap..."),
+            ("/auth", "Connecting to your account..."),
+            ("/catalog", "Loading career choices..."),
+            ("/compare", "Comparing career information..."),
+            ("/friends", "Searching for people..."),
+            ("/messages", "Loading messages..."),
+            ("/notifications", "Loading notifications..."),
+            ("/admin", "Loading dataset information..."),
+            ("/users", "Loading your profile..."),
+        )
+        label = next((text for prefix, text in labels if path.startswith(prefix)), "Loading NorthStar...")
+        with self._request_lock:
+            if started:
+                self._active_requests.append((path, label))
+            else:
+                for index in range(len(self._active_requests) - 1, -1, -1):
+                    if self._active_requests[index][0] == path:
+                        self._active_requests.pop(index)
+                        break
+            active_label = self._active_requests[-1][1] if self._active_requests else None
+        self.loading_banner.visible = active_label is not None
+        if active_label:
+            self.loading_text.value = active_label
+        if self.page.controls:
+            self.page.update()
+
+    def _show_loading(self, message: str):
+        self.loading_text.value = message
+        self.loading_banner.visible = True
+        if self.page.controls:
+            self.page.update()
+
+    def _hide_loading_if_idle(self):
+        with self._request_lock:
+            active = bool(self._active_requests)
+        if not active:
+            self.loading_banner.visible = False
+            if self.page.controls:
+                self.page.update()
+
+    def startup_view(self):
+        return self.card(
+            ft.Text("Opening NorthStar", size=22, weight=ft.FontWeight.W_600),
+            ft.Text(
+                "Connecting to your account and loading your dashboard. "
+                "If you are using the hosted free server, it may take a little while to wake after inactivity.",
+                size=13,
+                color=self.c("muted"),
+            ),
+            ft.ProgressBar(value=None),
+        )
+
+    def _resume_session(self):
+        try:
+            self.api.me()
+            if not self.api.refresh_token:
+                self.api.establish_session()
+            self.open_app()
+        except ApiError as exc:
+            if exc.status == 401:
+                self.api.clear()
+            self.show_auth()
+            if exc.status != 401:
+                self.snack(exc.message, True)
 
     def c(self, key: str) -> str:
         return self.palette[key]
@@ -89,6 +169,8 @@ class NorthStarApp:
     def _apply_theme(self):
         palette = DARK if self.dark else LIGHT
         self.palette = palette
+        if hasattr(self, "loading_banner"):
+            self.loading_banner.bgcolor = palette["surface"]
         self.page.theme_mode = ft.ThemeMode.DARK if self.dark else ft.ThemeMode.LIGHT
         self.page.bgcolor = palette["bg"]
         self.page.window_bgcolor = palette["bg"]
@@ -122,7 +204,11 @@ class NorthStarApp:
         self.page.controls.clear()
         self.page.add(
             ft.SafeArea(
-                content=view,
+                content=ft.Column(
+                    [self.loading_banner, view],
+                    expand=True,
+                    spacing=0,
+                ),
                 left=True,
                 top=True,
                 right=True,
@@ -171,24 +257,26 @@ class NorthStarApp:
                 if (self.api.user or {}).get("is_admin"):
                     self.route = "admin"
                 else:
-                    self.api.me()
                     self.roadmaps = self.api.request("GET", "/roadmaps/mine")
                     notes = self.api.request("GET", "/notifications")
                     self.unread = notes.get("unread", 0)
                     self.notifications = notes.get("items", [])
         except ApiError as exc:
             self.error = exc.message
+        self.render_shell()
+
+    def render_shell(self):
         self._apply_theme()
         self._mount_view(self.shell())
         self.page.update()
 
     def _poll(self):
         while not self.stop_poll:
-            time.sleep(6)
+            time.sleep(30)
             if not self.api.token or (self.api.user or {}).get("is_admin"):
                 continue
             try:
-                notes = self.api.request("GET", "/notifications")
+                notes = self.api.request("GET", "/notifications", show_progress=False)
                 items = notes.get("items", [])
                 unread = notes.get("unread", 0)
                 newest = items[0]["id"] if items else 0
@@ -605,7 +693,17 @@ class NorthStarApp:
         self.route = route
         if getattr(self.page, "drawer", None):
             self.page.drawer.open = False
-        self.refresh_shell()
+        labels = dict(NAV)
+        labels.update({"chat": "chat", "admin": "dataset administration"})
+        self._show_loading(f"Opening {labels.get(route, 'NorthStar')}...")
+        self.page.run_thread(self._render_route)
+
+    def _render_route(self):
+        with self._navigation_lock:
+            try:
+                self.render_shell()
+            finally:
+                self._hide_loading_if_idle()
 
     def toggle_theme(self, _=None):
         self.dark = not self.dark
@@ -613,7 +711,7 @@ class NorthStarApp:
             self.dark = not self.dark
             self.snack("Could not save your theme preference on this device.", True)
             return
-        self.refresh_shell()
+        self.render_shell()
 
     def logout(self, _=None):
         self.stop_poll = True
@@ -657,6 +755,10 @@ class NorthStarApp:
             dense=True,
         )
         def load_fields():
+            if self.fields:
+                field_dd.options = [ft.dropdown.Option(x) for x in self.fields]
+                self.page.update()
+                return
             try:
                 data = self.api.request("GET", "/catalog/fields")
                 self.fields = data["fields"]
@@ -668,9 +770,21 @@ class NorthStarApp:
         def load_careers(e=None):
             if not field_dd.value:
                 return
+            cached_careers = self.careers_by_field.get(field_dd.value)
+            if cached_careers is not None:
+                career_dd.options = [ft.dropdown.Option(item) for item in cached_careers]
+                career_dd.value = (
+                    generated.get("career")
+                    if generated and generated.get("field") == field_dd.value
+                    else None
+                )
+                self.page.update()
+                return
             try:
                 data = self.api.request("GET", "/catalog/careers", params={"field": field_dd.value})
-                career_dd.options = [ft.dropdown.Option(item["career"]) for item in data["careers"]]
+                careers = [item["career"] for item in data["careers"]]
+                self.careers_by_field[field_dd.value] = careers
+                career_dd.options = [ft.dropdown.Option(item) for item in careers]
                 career_dd.value = (
                     generated.get("career")
                     if generated and generated.get("field") == field_dd.value

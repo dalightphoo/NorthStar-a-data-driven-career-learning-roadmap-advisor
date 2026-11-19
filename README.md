@@ -148,4 +148,3 @@ Use a unique password of at least 12 characters. Restart the backend to create t
 - Keep `.env` private; it may contain database, administrator, AI-provider, or Adzuna credentials.
 - The default PostgreSQL credentials in `docker-compose.yml` and seeded demo-user password are development conveniences, not production credentials.
 - Career salary and market values are educational estimates. Live market data is optional and limited to Compare Careers.
-- Android packaging and store release are not part of the current project version.
